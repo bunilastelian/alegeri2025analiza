@@ -285,7 +285,6 @@ with col2:
 if not uploaded_file1 or not uploaded_file2:
     st.info("👆 Încarcă ambele fișiere CSV pentru a începe analiza")
     st.stop()
-
 # ============================================================================
 # PROCESARE DATE
 # ============================================================================
@@ -697,8 +696,16 @@ else:
     
     df_agg = df.groupby(group, as_index=False).agg(agg_dict)
     
+    # Recalculare rapoarte după agregare
     df_agg['Ratio_GS'] = df_agg['GS_voturi_t2'] / df_agg['GS_voturi_t1'].replace(0, np.nan)
     df_agg['Ratio_ND'] = df_agg['ND_voturi_t2'] / df_agg['ND_voturi_t1'].replace(0, np.nan)
+    
+    # FIX: Recalculăm Nivel_Suspiciune după agregare
+    df_agg['Nivel_Suspiciune'] = pd.cut(
+        df_agg['Scor_Anomalie_Total'],
+        bins=[-1, 0, 2, 4, 100],
+        labels=['Normal', 'Ușoară', 'Moderată', 'Ridicată']
+    )
     
     group_cols = group
 
@@ -928,30 +935,30 @@ st.plotly_chart(fig2, use_container_width=True)
 st.markdown("---")
 st.markdown("## 📋 Tabel Detaliat cu Date")
 
-display_cols = group_cols + [
+# FIX: Construim display_cols bazat pe coloanele disponibile
+display_cols = []
+
+# Adăugăm coloanele de grupare disponibile
+for col in group_cols:
+    if col in df_filtered.columns:
+        display_cols.append(col)
+
+# Adăugăm coloanele de date
+data_cols = [
     'GS_voturi_t1', 'GS_voturi_t2', 'Delta_GS', 'Ratio_GS',
     'ND_voturi_t1', 'ND_voturi_t2', 'Delta_ND', 'Ratio_ND',
-    'prezenta_t1', 'prezenta_t2'
+    'prezenta_t1', 'prezenta_t2', 'Delta_Participare',
+    'Mobilizare_Electorala', 'Voturi_nule_pct', 
+    'Liste_suplimentare_pct', 'Scor_Anomalie_Total', 'Nivel_Suspiciune'
 ]
 
-if 'Delta_Participare' in df_filtered.columns:
-    display_cols.append('Delta_Participare')
-if 'Mobilizare_Electorala' in df_filtered.columns:
-    display_cols.append('Mobilizare_Electorala')
-if 'Voturi_nule_pct' in df_filtered.columns:
-    display_cols.append('Voturi_nule_pct')
-if 'Liste_suplimentare_pct' in df_filtered.columns:
-    display_cols.append('Liste_suplimentare_pct')
-if 'Scor_Anomalie_Total' in df_filtered.columns:
-    display_cols.append('Scor_Anomalie_Total')
-if 'Nivel_Suspiciune' in df_filtered.columns:
-    display_cols.append('Nivel_Suspiciune')
-
-display_cols = [col for col in display_cols if col in df_filtered.columns]
+for col in data_cols:
+    if col in df_filtered.columns:
+        display_cols.append(col)
 
 sort_by = st.selectbox(
     "📊 Sortează după",
-    options=['Scor_Anomalie_Total', 'Delta_GS', 'Delta_ND', 'Ratio_GS', 'Ratio_ND', 'Mobilizare_Electorala'],
+    options=[col for col in ['Scor_Anomalie_Total', 'Delta_GS', 'Delta_ND', 'Ratio_GS', 'Ratio_ND', 'Mobilizare_Electorala'] if col in df_filtered.columns],
     help="Alege criteriul de sortare"
 )
 
@@ -1009,37 +1016,39 @@ tab1, tab2, tab3, tab4 = st.tabs(["🔝 Top Creșteri GS", "🔝 Top Creșteri N
 
 with tab1:
     st.markdown("### 🔵 Top 20 Zone cu Cele Mai Mari Creșteri - George Simion")
-    top_gs = df_filtered.nlargest(20, 'Delta_GS')[display_cols]
-    st.dataframe(top_gs, use_container_width=True, height=400)
-    
-    fig_top_gs = px.bar(
-        top_gs,
-        x=top_gs[group_cols].astype(str).agg(' - '.join, axis=1),
-        y='Delta_GS',
-        title="Top 20 Creșteri Absolute GS",
-        labels={'x': agregare, 'y': 'Delta Voturi'},
-        color='Delta_GS',
-        color_continuous_scale='Blues'
-    )
-    fig_top_gs.update_xaxes(showticklabels=False)
-    st.plotly_chart(fig_top_gs, use_container_width=True)
+    if 'Delta_GS' in df_filtered.columns:
+        top_gs = df_filtered.nlargest(20, 'Delta_GS')[display_cols]
+        st.dataframe(top_gs, use_container_width=True, height=400)
+        
+        fig_top_gs = px.bar(
+            top_gs,
+            x=top_gs[group_cols].astype(str).agg(' - '.join, axis=1),
+            y='Delta_GS',
+            title="Top 20 Creșteri Absolute GS",
+            labels={'x': agregare, 'y': 'Delta Voturi'},
+            color='Delta_GS',
+            color_continuous_scale='Blues'
+        )
+        fig_top_gs.update_xaxes(showticklabels=False)
+        st.plotly_chart(fig_top_gs, use_container_width=True)
 
 with tab2:
     st.markdown("### 🔴 Top 20 Zone cu Cele Mai Mari Creșteri - Nicușor Dan")
-    top_nd = df_filtered.nlargest(20, 'Delta_ND')[display_cols]
-    st.dataframe(top_nd, use_container_width=True, height=400)
-    
-    fig_top_nd = px.bar(
-        top_nd,
-        x=top_nd[group_cols].astype(str).agg(' - '.join, axis=1),
-        y='Delta_ND',
-        title="Top 20 Creșteri Absolute ND",
-        labels={'x': agregare, 'y': 'Delta Voturi'},
-        color='Delta_ND',
-        color_continuous_scale='Reds'
-    )
-    fig_top_nd.update_xaxes(showticklabels=False)
-    st.plotly_chart(fig_top_nd, use_container_width=True)
+    if 'Delta_ND' in df_filtered.columns:
+        top_nd = df_filtered.nlargest(20, 'Delta_ND')[display_cols]
+        st.dataframe(top_nd, use_container_width=True, height=400)
+        
+        fig_top_nd = px.bar(
+            top_nd,
+            x=top_nd[group_cols].astype(str).agg(' - '.join, axis=1),
+            y='Delta_ND',
+            title="Top 20 Creșteri Absolute ND",
+            labels={'x': agregare, 'y': 'Delta Voturi'},
+            color='Delta_ND',
+            color_continuous_scale='Reds'
+        )
+        fig_top_nd.update_xaxes(showticklabels=False)
+        st.plotly_chart(fig_top_nd, use_container_width=True)
 
 with tab3:
     st.markdown("### 📉 Top 20 Zone cu Cele Mai Mari Scăderi")
@@ -1048,13 +1057,15 @@ with tab3:
     
     with col1:
         st.markdown("#### 🔵 Scăderi GS")
-        bottom_gs = df_filtered.nsmallest(20, 'Delta_GS')[display_cols]
-        st.dataframe(bottom_gs, use_container_width=True, height=300)
+        if 'Delta_GS' in df_filtered.columns:
+            bottom_gs = df_filtered.nsmallest(20, 'Delta_GS')[display_cols]
+            st.dataframe(bottom_gs, use_container_width=True, height=300)
     
     with col2:
         st.markdown("#### 🔴 Scăderi ND")
-        bottom_nd = df_filtered.nsmallest(20, 'Delta_ND')[display_cols]
-        st.dataframe(bottom_nd, use_container_width=True, height=300)
+        if 'Delta_ND' in df_filtered.columns:
+            bottom_nd = df_filtered.nsmallest(20, 'Delta_ND')[display_cols]
+            st.dataframe(bottom_nd, use_container_width=True, height=300)
 
 with tab4:
     st.markdown("### 🚨 Top 30 Zone cu Cele Mai Mari Scoruri de Anomalie")
@@ -1062,20 +1073,21 @@ with tab4:
         top_anomalii = df_filtered.nlargest(30, 'Scor_Anomalie_Total')[display_cols]
         st.dataframe(top_anomalii, use_container_width=True, height=400)
         
-        fig_anomalii = px.scatter(
-            top_anomalii,
-            x='Delta_GS',
-            y='Delta_ND',
-            size='Scor_Anomalie_Total',
-            color='Scor_Anomalie_Total',
-            hover_data=group_cols,
-            title="Zone cu Scoruri Mari de Anomalie",
-            labels={'Delta_GS': 'Delta GS', 'Delta_ND': 'Delta ND'},
-            color_continuous_scale='YlOrRd'
-        )
-        fig_anomalii.add_hline(y=0, line_dash="dash", opacity=0.3)
-        fig_anomalii.add_vline(x=0, line_dash="dash", opacity=0.3)
-        st.plotly_chart(fig_anomalii, use_container_width=True)
+        if 'Delta_GS' in top_anomalii.columns and 'Delta_ND' in top_anomalii.columns:
+            fig_anomalii = px.scatter(
+                top_anomalii,
+                x='Delta_GS',
+                y='Delta_ND',
+                size='Scor_Anomalie_Total',
+                color='Scor_Anomalie_Total',
+                hover_data=group_cols,
+                title="Zone cu Scoruri Mari de Anomalie",
+                labels={'Delta_GS': 'Delta GS', 'Delta_ND': 'Delta ND'},
+                color_continuous_scale='YlOrRd'
+            )
+            fig_anomalii.add_hline(y=0, line_dash="dash", opacity=0.3)
+            fig_anomalii.add_vline(x=0, line_dash="dash", opacity=0.3)
+            st.plotly_chart(fig_anomalii, use_container_width=True)
     else:
         st.info("Scorul de anomalie nu este disponibil pentru datele filtrate")
 
@@ -1209,39 +1221,203 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     
     ---
     
+    #### 🏆 TOP 5 JUDEȚE - CREȘTERE GS
+    
+    | Județ | Delta GS | Ratio GS |
+    |-------|----------|----------|
+    """)
+    
+    top_5_gs = df_judete.nlargest(5, 'Delta_GS')[['Județ', 'Delta_GS', 'Ratio_GS']]
+    for _, row in top_5_gs.iterrows():
+        st.markdown(f"| {row['Județ']} | {row['Delta_GS']:,.0f} | {row['Ratio_GS']:.2f} |")
+    
+    st.markdown("""
+    ---
+    
+    #### 🏆 TOP 5 JUDEȚE - CREȘTERE ND
+    
+    | Județ | Delta ND | Ratio ND |
+    |-------|----------|----------|
+    """)
+    
+    top_5_nd = df_judete.nlargest(5, 'Delta_ND')[['Județ', 'Delta_ND', 'Ratio_ND']]
+    for _, row in top_5_nd.iterrows():
+        st.markdown(f"| {row['Județ']} | {row['Delta_ND']:,.0f} | {row['Ratio_ND']:.2f} |")
+    
+    st.markdown("""
+    ---
+    
+    #### 🚨 TOP 5 JUDEȚE - SCOR ANOMALIE
+    
+    | Județ | Nr. Secții | Scor Anomalie Mediu |
+    |-------|------------|---------------------|
+    """)
+    
+    top_5_anom = df_judete.nlargest(5, 'Scor_Anomalie_Mediu')[['Județ', 'Nr_Secții', 'Scor_Anomalie_Mediu']]
+    for _, row in top_5_anom.iterrows():
+        st.markdown(f"| {row['Județ']} | {row['Nr_Secții']:,} | {row['Scor_Anomalie_Mediu']:.2f} |")
+    
+    st.markdown(f"""
+    ---
+    
+    #### 💡 OBSERVAȚII CHEIE
+    
+    1. **Context electoral**: Turul 1 a avut multipli candidați, voturile fiind distribuite pe un spectru larg. 
+       Turul 2 a concentrat voturile pe doi finaliști, explicând creșterile semnificative.
+    
+    2. **Mobilizare**: O diferență de {delta_voters:,.0f} alegători între tururi indică 
+       {'o mobilizare crescută' if delta_voters > 0 else 'o scădere a participării'}.
+    
+    3. **Anomalii**: {high_count + med_count:,} secții ({(high_count + med_count)/len(df)*100:.1f}%) 
+       prezintă pattern-uri statistice neobișnuite care merită investigare detaliată.
+    
+    4. **Distribuție teritorială**: Analiza pe județe arată variații semnificative în 
+       comportamentul electoral și în scorurile de anomalie.
+    
+    ---
+    
+    #### ⚠️ RECOMANDĂRI
+    
+    - Verificare manuală a secțiilor cu suspiciune ridicată
+    - Analiză detaliată a secțiilor cu creștere din 0 voturi
+    - Investigare cazuri cu voturi nule peste {avg_null_votes + 2*df['Voturi_nule_pct'].std():.1f}%
+    - Verificare secții cu liste suplimentare peste {avg_suppl + 2*df['Liste_suplimentare_pct'].std():.1f}%
+    
+    ---
+    
     **Data raport**: {pd.Timestamp.now().strftime('%d.%m.%Y %H:%M')}  
     **Metodologie**: Isolation Forest + Z-score Analysis  
     **Sursă date**: Autoritatea Electorală Permanentă
     """)
     
+    # Generare raport text pentru download
     raport_text = f"""
-RAPORT ANALIZĂ ELECTORALĂ - PREZIDENȚIALE 2025
+╔══════════════════════════════════════════════════════════════════════════╗
+║           RAPORT ANALIZĂ ELECTORALĂ - PREZIDENȚIALE 2025                ║
+╚══════════════════════════════════════════════════════════════════════════╝
 
 Data generare: {pd.Timestamp.now().strftime('%d.%m.%Y %H:%M')}
 
-=== DATE GENERALE ===
-Total secții: {len(df):,}
-Total alegători T1: {total_voters_t1:,.0f}
-Total alegători T2: {total_voters_t2:,.0f}
+═══════════════════════════════════════════════════════════════════════════
+                            DATE GENERALE
+═══════════════════════════════════════════════════════════════════════════
 
-=== GEORGE-NICOLAE SIMION ===
-T1: {total_gs_t1:,.0f} voturi
-T2: {total_gs_t2:,.0f} voturi
-Diferență: {delta_gs:,.0f} ({pct_gs:+.2f}%)
+Total secții analizate: {len(df):,}
+Total alegători Tur 1: {total_voters_t1:,.0f}
+Total alegători Tur 2: {total_voters_t2:,.0f}
+Diferență prezență: {delta_voters:,.0f} ({(delta_voters/total_voters_t1*100):+.2f}%)
 
-=== NICUȘOR-DANIEL DAN ===
-T1: {total_nd_t1:,.0f} voturi
-T2: {total_nd_t2:,.0f} voturi
-Diferență: {delta_nd:,.0f} ({pct_nd:+.2f}%)
+═══════════════════════════════════════════════════════════════════════════
+                        GEORGE-NICOLAE SIMION
+═══════════════════════════════════════════════════════════════════════════
 
-=== ANOMALII ===
-Normale: {normal_count:,} ({normal_pct:.1f}%)
-Ușoare: {low_count:,} ({low_pct:.1f}%)
-Moderate: {med_count:,} ({med_pct:.1f}%)
-Ridicate: {high_count:,} ({high_pct:.1f}%)
-    """
+Turul 1: {total_gs_t1:,.0f} voturi
+Turul 2: {total_gs_t2:,.0f} voturi
+Diferență: {delta_gs:,.0f} voturi ({pct_gs:+.2f}%)
+Procent în T2: {(total_gs_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
+
+Secții cu creștere din 0 voturi: {sectii_crestere_0_gs:,}
+Raport mediu de creștere: {df['Ratio_GS'].median():.2f}x
+
+═══════════════════════════════════════════════════════════════════════════
+                         NICUȘOR-DANIEL DAN
+═══════════════════════════════════════════════════════════════════════════
+
+Turul 1: {total_nd_t1:,.0f} voturi
+Turul 2: {total_nd_t2:,.0f} voturi
+Diferență: {delta_nd:,.0f} voturi ({pct_nd:+.2f}%)
+Procent în T2: {(total_nd_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
+
+Secții cu creștere din 0 voturi: {sectii_crestere_0_nd:,}
+Raport mediu de creștere: {df['Ratio_ND'].median():.2f}x
+
+═══════════════════════════════════════════════════════════════════════════
+                         DETECTARE ANOMALII
+═══════════════════════════════════════════════════════════════════════════
+
+Secții normale: {normal_count:,} ({normal_pct:.1f}%)
+Suspiciune ușoară: {low_count:,} ({low_pct:.1f}%)
+Suspiciune moderată: {med_count:,} ({med_pct:.1f}%)
+Suspiciune ridicată: {high_count:,} ({high_pct:.1f}%)
+
+Parametri detectare:
+- Contamination (Isolation Forest): {contamination:.2%}
+- Prag Z-score: ±{z_threshold}
+
+═══════════════════════════════════════════════════════════════════════════
+                      INDICATORI CALITATE VOT
+═══════════════════════════════════════════════════════════════════════════
+
+Voturi nule medii: {avg_null_votes:.2f}%
+Liste suplimentare medii: {avg_suppl:.2f}%
+Mobilizare electorală medie: {df['Mobilizare_Electorala'].mean():,.0f} alegători/secție
+
+═══════════════════════════════════════════════════════════════════════════
+                         TOP 5 JUDEȚE - GS
+═══════════════════════════════════════════════════════════════════════════
+"""
+    
+    for idx, row in top_5_gs.iterrows():
+        raport_text += f"{row['Județ']}: {row['Delta_GS']:,.0f} voturi (ratio: {row['Ratio_GS']:.2f})\n"
+    
+    raport_text += f"""
+═══════════════════════════════════════════════════════════════════════════
+                         TOP 5 JUDEȚE - ND
+═══════════════════════════════════════════════════════════════════════════
+"""
+    
+    for idx, row in top_5_nd.iterrows():
+        raport_text += f"{row['Județ']}: {row['Delta_ND']:,.0f} voturi (ratio: {row['Ratio_ND']:.2f})\n"
+    
+    raport_text += f"""
+═══════════════════════════════════════════════════════════════════════════
+                    TOP 5 JUDEȚE - SCOR ANOMALIE
+═══════════════════════════════════════════════════════════════════════════
+"""
+    
+    for idx, row in top_5_anom.iterrows():
+        raport_text += f"{row['Județ']}: {row['Scor_Anomalie_Mediu']:.2f} (secții: {row['Nr_Secții']:,})\n"
+    
+    raport_text += f"""
+═══════════════════════════════════════════════════════════════════════════
+                          OBSERVAȚII CHEIE
+═══════════════════════════════════════════════════════════════════════════
+
+1. Context electoral: Turul 1 a avut multipli candidați, voturile fiind 
+   distribuite pe un spectru larg. Turul 2 a concentrat voturile pe doi 
+   finaliști, explicând creșterile semnificative.
+
+2. Mobilizare: O diferență de {delta_voters:,.0f} alegători între tururi 
+   indică {'o mobilizare crescută' if delta_voters > 0 else 'o scădere a participării'}.
+
+3. Anomalii: {high_count + med_count:,} secții ({(high_count + med_count)/len(df)*100:.1f}%) 
+   prezintă pattern-uri statistice neobișnuite care merită investigare 
+   detaliată.
+
+4. Distribuție teritorială: Analiza pe județe arată variații semnificative 
+   în comportamentul electoral și în scorurile de anomalie.
+
+═══════════════════════════════════════════════════════════════════════════
+                           RECOMANDĂRI
+═══════════════════════════════════════════════════════════════════════════
+
+✓ Verificare manuală a secțiilor cu suspiciune ridicată
+✓ Analiză detaliată a secțiilor cu creștere din 0 voturi
+✓ Investigare cazuri cu voturi nule peste {avg_null_votes + 2*df['Voturi_nule_pct'].std():.1f}%
+✓ Verificare secții cu liste suplimentare peste {avg_suppl + 2*df['Liste_suplimentare_pct'].std():.1f}%
+
+═══════════════════════════════════════════════════════════════════════════
+
+Metodologie: Isolation Forest + Z-score Analysis
+Sursă date: Autoritatea Electorală Permanentă
+
+═══════════════════════════════════════════════════════════════════════════
+                      FIN RAPORT
+═══════════════════════════════════════════════════════════════════════════
+"""
+    
     st.download_button(
-        label="📥 Descarcă Raport Text",
+        label="📥 Descarcă Raport Text Complet",
         data=raport_text.encode('utf-8-sig'),
         file_name=f"raport_electoral_{pd.Timestamp.now().strftime('%Y%m%d_%H%M')}.txt",
         mime="text/plain"
@@ -1263,7 +1439,7 @@ st.markdown("""
     </p>
     <p style="font-size: 0.8rem; color: #999; margin-top: 1rem;">
         Metodologie: Isolation Forest + Z-score Analysis | 
-        Versiune: 2.0 | 
+        Versiune: 2.1 (Corectată) | 
         Ultima actualizare: Octombrie 2025
     </p>
 </div>
