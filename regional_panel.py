@@ -5,6 +5,7 @@ import zipfile
 import pandas as pd
 import streamlit as st
 
+from concentration import compare
 from regional_model import KEYS, evaluate
 from transfer_model import T1_COLS, T2_COLS
 
@@ -15,7 +16,12 @@ def calculate(frame):
     return tuple(pd.DataFrame(data) for data in evaluate(rows))
 
 
-def render_regional(frame, schema_ok):
+@st.cache_data(show_spinner=False, max_entries=2)
+def geographic_tables(predictions, checks):
+    return {k: pd.DataFrame(v) for k, v in compare(predictions.to_dict("records"), checks).items()}
+
+
+def render_regional(frame, schema_ok, checks):
     st.subheader("Estimări regionale cu validare încrucișată")
     if not schema_ok:
         st.caption("Estimarea necesită identificarea tuturor candidaților în ambele tururi.")
@@ -72,9 +78,31 @@ def render_regional(frame, schema_ok):
                  "valabile este tratată ca intrări, iar scăderea este proporțională între grupuri.")
         table = coefficients[coefficients["Regiune"].isin(selected)] if selected else coefficients
         st.dataframe(table.round(3), hide_index=True)
+    st.subheader("Concentrare locală și suprapuneri")
+    st.caption("Testele folosesc toate regiunile eligibile înainte de filtrare. Se compară localități "
+               "și sectoare cu minimum 5 secții din România, în cadrul regiunii și lotului. "
+               "A doua variantă ține cont și de numărul voturilor valabile T2. "
+               "Valorile p sunt unilaterale. Corecția Holm se aplică separat în fiecare variantă.")
+    tables = geographic_tables(result, checks)
+    st.markdown("#### Suprapuneri în toate regiunile")
+    st.dataframe(tables["teste_suprapunere"], hide_index=True)
+    st.caption("J indică necesitatea verificării explicației din procesul-verbal. "
+               "Este testată separat și poate coincide cu o neconcordanță aritmetică. "
+               "R6 și R7 sunt numărate o singură dată. Semnul indică b + f − e pentru R6/R7.")
+    for name, title in (("regiuni_audit", "Regiuni"), ("localitati", "Localități și sectoare"),
+                        ("suprapuneri", "Secții cu depășire și observație de control")):
+        data = tables[name]
+        if selected and not data.empty:
+            data = data[data["Regiune"].isin(selected)]
+            tables[name] = data
+        st.markdown("#### " + title)
+        if data.empty:
+            st.caption("Nicio înregistrare în selecție.")
+        else:
+            st.dataframe(data, hide_index=True)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, data in (("estimari", current), ("regiuni", summary), ("coeficienti", table)):
+        for name, data in (("estimari", current), ("regiuni", summary), ("coeficienti", table), *tables.items()):
             archive.writestr(name + ".csv", data.to_csv(index=False).encode("utf-8-sig"))
     st.download_button("Descarcă toate estimările din regiunile selectate", buffer.getvalue(),
                        "estimari_regionale.zip", mime="application/zip")
