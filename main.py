@@ -187,15 +187,15 @@ st.markdown("---")
 # ============================================================================
 
 @st.cache_data
-def detect_anomalies(df, columns, contamination=0.05):
+def detect_anomalies(df, columns, contamination="auto"):
     """Detectează anomalii folosind Isolation Forest"""
     clf = IsolationForest(contamination=contamination, random_state=42, n_estimators=100)
     anomaly_dict = {}
     
     for col in columns:
         if col in df.columns:
-            df_valid = df[[col]].dropna()
-            if len(df_valid) > 0:
+            df_valid = df[[col]].replace([np.inf, -np.inf], np.nan).dropna()
+            if df_valid[col].nunique() > 1:
                 predictions = clf.fit_predict(df_valid)
                 anomaly_dict[f'Anomalie_IF_{col}'] = pd.Series(
                     predictions == -1, 
@@ -214,7 +214,7 @@ def calculate_z_scores(df, columns):
             if std_val > 0:
                 z_scores[f'Zscore_{col}'] = (df[col] - mean_val) / std_val
             else:
-                z_scores[f'Zscore_{col}'] = 0
+                z_scores[f'Zscore_{col}'] = pd.Series(0.0, index=df.index)
     return pd.DataFrame(z_scores)
 
 def validate_csv_structure(df, required_cols, file_name):
@@ -294,6 +294,8 @@ try:
     df2 = pd.read_csv(uploaded_file2, encoding='utf-8')
 except UnicodeDecodeError:
     try:
+        uploaded_file1.seek(0)
+        uploaded_file2.seek(0)
         df1 = pd.read_csv(uploaded_file1, encoding='latin-1')
         df2 = pd.read_csv(uploaded_file2, encoding='latin-1')
         st.warning("⚠️ Fișierele au fost încărcate cu encoding latin-1")
@@ -345,9 +347,11 @@ if warnings_t1 or warnings_t2:
         for warning in warnings_t1 + warnings_t2:
             st.warning(warning)
 
-available_cols = [col for col in required_cols if col in df1.columns and col in df2.columns]
-df1_clean = df1[available_cols].copy()
-df2_clean = df2[available_cols].copy()
+optional_cols = ['prezenta_lista_permanenta', 'prezenta_lista_suplimentara']
+df1_clean, df2_clean = [
+    source.reindex(columns=required_cols + optional_cols).copy()
+    for source in (df1, df2)
+]
 
 numeric_cols = ['alegatori_inscrisi', 'prezenta', 'prezenta_lista_permanenta', 
                 'prezenta_lista_suplimentara', 'voturi_valabile', 'voturi_nule', 
@@ -357,7 +361,10 @@ for df in [df1_clean, df2_clean]:
     for col in numeric_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors='coerce')
-
+    invalid = df[numeric_cols].isin([np.inf, -np.inf]) | (df[numeric_cols] < 0)
+    if invalid.any().any():
+        st.error("Valori negative sau infinite în datele electorale. Verifică fișierele.")
+        st.stop()
 consistency_issues = validate_data_consistency(df1_clean, "Tur 1") + \
                      validate_data_consistency(df2_clean, "Tur 2")
 
@@ -367,20 +374,34 @@ if consistency_issues:
             st.warning(issue)
 
 merge_keys = ['cod_secție', 'Județ', 'Localitate', 'Secție']
-df = pd.merge(df1_clean, df2_clean, on=merge_keys, suffixes=('_t1', '_t2'), how='inner')
+for turn, frame in enumerate((df1_clean, df2_clean), start=1):
+    bad_keys = frame[merge_keys].isna().any(axis=1) | frame.duplicated(merge_keys, keep=False)
+    if bad_keys.any():
+        st.error(f"Turul {turn} are {bad_keys.sum()} rânduri cu chei incomplete sau duplicate.")
+        st.dataframe(frame.loc[bad_keys, merge_keys])
+        st.stop()
 
-if len(df) == 0:
-    st.error("❌ Nu s-au găsit secții comune între cele două fișiere!")
+joined = pd.merge(df1_clean, df2_clean, on=merge_keys, suffixes=('_t1', '_t2'),
+                  how='outer', validate='one_to_one', indicator=True)
+unmatched = joined.loc[joined['_merge'] != 'both', merge_keys + ['_merge']].copy()
+if not unmatched.empty:
+    unmatched['_merge'] = unmatched['_merge'].map({'left_only': 'Doar T1', 'right_only': 'Doar T2', 'both': 'Ambele'})
+    st.warning(f"{len(unmatched)} rânduri fără corespondent. Analiza include doar perechile exacte.")
+    st.dataframe(unmatched)
+    st.download_button("Descarcă secțiile fără corespondent", unmatched.to_csv(index=False).encode("utf-8-sig"), "nepotriviri.csv")
+
+df = joined.loc[joined['_merge'] == 'both'].drop(columns='_merge').copy()
+essential = [f"{col}_{turn}" for col in numeric_cols if col not in optional_cols for turn in ('t1', 't2')]
+incomplete = df[essential].isna().any(axis=1)
+if incomplete.any():
+    st.warning(f"{incomplete.sum()} perechi cu valori numerice incomplete au fost excluse.")
+    st.dataframe(df.loc[incomplete, merge_keys])
+df = df.loc[~incomplete].reset_index(drop=True)
+if df.empty or df['prezenta_t1'].sum() == 0 or (df['GS_voturi_t2'] + df['ND_voturi_t2']).sum() == 0:
+    st.error("Date insuficiente pentru raport. Verifică secțiile comune, prezența și voturile.")
     st.stop()
-
-initial_rows = len(df)
-df = df.dropna(subset=['GS_voturi_t1', 'GS_voturi_t2', 'ND_voturi_t1', 'ND_voturi_t2'])
-removed_rows = initial_rows - len(df)
-
-if removed_rows > 0:
-    st.info(f"ℹ️ {removed_rows} secții au fost excluse din cauza datelor incomplete")
-
-st.success(f"✅ Date încărcate cu succes! {len(df)} secții analizate")
+coverage = f"{len(df)} perechi analizate din {len(df1)} rânduri T1 și {len(df2)} rânduri T2"
+st.info(coverage)
 
 # ============================================================================
 # CALCULE METRICI
@@ -390,19 +411,11 @@ st.markdown("### 📊 Pas 4: Calcul Metrici și Indicatori")
 
 with st.spinner("Se calculează metricile..."):
     df['Delta_GS'] = df['GS_voturi_t2'] - df['GS_voturi_t1']
-    df['Ratio_GS'] = np.where(
-        df['GS_voturi_t1'] > 0,
-        df['GS_voturi_t2'] / df['GS_voturi_t1'],
-        np.where(df['GS_voturi_t2'] > 0, np.inf, 1.0)
-    )
+    df['Ratio_GS'] = df['GS_voturi_t2'] / df['GS_voturi_t1'].replace(0, np.nan)
     df['Crestere_din_0_GS'] = (df['GS_voturi_t1'] == 0) & (df['GS_voturi_t2'] > 0)
     
     df['Delta_ND'] = df['ND_voturi_t2'] - df['ND_voturi_t1']
-    df['Ratio_ND'] = np.where(
-        df['ND_voturi_t1'] > 0,
-        df['ND_voturi_t2'] / df['ND_voturi_t1'],
-        np.where(df['ND_voturi_t2'] > 0, np.inf, 1.0)
-    )
+    df['Ratio_ND'] = df['ND_voturi_t2'] / df['ND_voturi_t1'].replace(0, np.nan)
     df['Crestere_din_0_ND'] = (df['ND_voturi_t1'] == 0) & (df['ND_voturi_t2'] > 0)
     
     if 'alegatori_inscrisi_t1' in df.columns and 'prezenta_t1' in df.columns:
@@ -436,11 +449,10 @@ st.markdown("### 🔍 Pas 5: Detectare Anomalii")
 
 col1, col2 = st.columns(2)
 with col1:
-    contamination = st.slider(
-        "🎚️ Sensibilitate Isolation Forest", 
-        0.01, 0.15, 0.05, 0.01,
-        help="Procentul de date considerate anomalii (mai mare = mai multe anomalii detectate)"
-    )
+    manual = st.checkbox("Setează o fracție de anomalii", value=False)
+    contamination = st.slider("Fracție pe indicator", 0.01, 0.15, 0.05, 0.01) if manual else "auto"
+    threshold_label = f"{contamination:.2%}" if manual else "automat"
+    st.caption("Scorul numără semnale statistice corelate. Nu estimează probabilitatea unei fraude.")
 with col2:
     z_threshold = st.slider(
         "🎚️ Prag Z-score", 
@@ -454,7 +466,7 @@ with st.spinner("Se detectează anomaliile..."):
         anomaly_cols.append('Delta_Participare')
     if 'Voturi_nule_pct' in df.columns:
         anomaly_cols.append('Voturi_nule_pct')
-    if 'Liste_suplimentare_pct' in df.columns:
+    if df['Liste_suplimentare_pct'].notna().any():
         anomaly_cols.append('Liste_suplimentare_pct')
     if 'Mobilizare_Electorala' in df.columns:
         anomaly_cols.append('Mobilizare_Electorala')
@@ -613,10 +625,14 @@ with col1:
         help="Procentul mediu de voturi nule în turul 2"
     )
 with col2:
-    avg_suppl = df['Liste_suplimentare_pct'].mean() if 'Liste_suplimentare_pct' in df.columns else 0
+    suppl = df['Liste_suplimentare_pct']
+    suppl_label = f"{suppl.mean():.2f}% ({suppl.count()}/{len(df)} secții)" if suppl.count() else "indisponibil"
+    suppl_note = "Date insuficiente pentru pragul listelor suplimentare"
+    if suppl.count() > 1:
+        suppl_note = f"Verificare secții cu liste suplimentare peste {suppl.mean() + 2 * suppl.std():.1f}%"
     st.metric(
         "➕ Liste Suplimentare (medie)",
-        f"{avg_suppl:.2f}%",
+        f"{suppl_label}",
         help="Procentul mediu de alegători din liste suplimentare"
     )
 with col3:
@@ -687,14 +703,17 @@ else:
         'Scor_Anomalie_Total': 'mean'
     }
     
-    if 'Delta_Participare' in df.columns:
-        agg_dict['Delta_Participare'] = 'mean'
-    if 'Voturi_nule_pct' in df.columns:
-        agg_dict['Voturi_nule_pct'] = 'mean'
-    if 'Liste_suplimentare_pct' in df.columns:
-        agg_dict['Liste_suplimentare_pct'] = 'mean'
-    
+    for col in ('alegatori_inscrisi_t1', 'alegatori_inscrisi_t2', 'voturi_nule_t2', 'voturi_valabile_t2'):
+        agg_dict[col] = 'sum'
+    agg_dict['prezenta_lista_suplimentara_t2'] = lambda x: x.sum(skipna=False)
     df_agg = df.groupby(group, as_index=False).agg(agg_dict)
+    df_agg['Delta_Participare'] = (
+        df_agg['prezenta_t2'] / df_agg['alegatori_inscrisi_t2'].replace(0, np.nan)
+        - df_agg['prezenta_t1'] / df_agg['alegatori_inscrisi_t1'].replace(0, np.nan)
+    )
+    ballots = df_agg['voturi_valabile_t2'] + df_agg['voturi_nule_t2']
+    df_agg['Voturi_nule_pct'] = 100 * df_agg['voturi_nule_t2'] / ballots.replace(0, np.nan)
+    df_agg['Liste_suplimentare_pct'] = 100 * df_agg['prezenta_lista_suplimentara_t2'] / df_agg['prezenta_t2'].replace(0, np.nan)
     
     # Recalculare rapoarte după agregare
     df_agg['Ratio_GS'] = df_agg['GS_voturi_t2'] / df_agg['GS_voturi_t1'].replace(0, np.nan)
@@ -738,8 +757,7 @@ if nivel_suspiciune and 'Nivel_Suspiciune' in df_filtered.columns:
     df_filtered = df_filtered[df_filtered['Nivel_Suspiciune'].isin(nivel_suspiciune)]
 
 if len(df_filtered) > max_points:
-    st.warning(f"⚠️ Se afișează doar primele {max_points} din {len(df_filtered)} înregistrări pentru performanță")
-    df_filtered = df_filtered.head(max_points)
+    st.info(f"Graficele folosesc primele {max_points} rânduri. Tabelul și exporturile includ toate rezultatele filtrate.")
 
 st.info(f"📊 Se afișează **{len(df_filtered):,}** {agregare.lower()} din total **{len(df_agg):,}**")
 
@@ -749,8 +767,8 @@ st.info(f"📊 Se afișează **{len(df_filtered):,}** {agregare.lower()} din tot
 
 st.markdown("### 📈 Grafic 1: Rapoarte de Creștere Voturi (Tur 2 / Tur 1)")
 
-df_plot = df_filtered.copy()
-df_plot['label'] = df_plot[group_cols].astype(str).agg(' - '.join, axis=1)
+df_plot = df_filtered.head(max_points).copy()
+df_plot['label'] = df_plot[group_cols].astype(str).apply(lambda row: ' - '.join(row), axis=1) if len(df_plot) else pd.Series(dtype=str)
 
 fig1 = make_subplots(
     rows=1, cols=2,
@@ -1184,7 +1202,7 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     **Procent în T2**: {(total_gs_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
     
     **Secții cu creștere din 0 voturi**: {sectii_crestere_0_gs:,}  
-    **Raport mediu de creștere**: {df['Ratio_GS'].median():.2f}x
+    **Raport median de creștere**: {df['Ratio_GS'].median():.2f}x
     
     ---
     
@@ -1196,7 +1214,7 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     **Procent în T2**: {(total_nd_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
     
     **Secții cu creștere din 0 voturi**: {sectii_crestere_0_nd:,}  
-    **Raport mediu de creștere**: {df['Ratio_ND'].median():.2f}x
+    **Raport median de creștere**: {df['Ratio_ND'].median():.2f}x
     
     ---
     
@@ -1208,7 +1226,7 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     - **Suspiciune ridicată**: {high_count:,} ({high_pct:.1f}%)
     
     **Parametri detectare**:
-    - Contamination (Isolation Forest): {contamination:.2%}
+    - Contamination (Isolation Forest): {threshold_label}
     - Prag Z-score: ±{z_threshold}
     
     ---
@@ -1216,7 +1234,7 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     #### 📋 INDICATORI CALITATE VOT
     
     - **Voturi nule medii**: {avg_null_votes:.2f}%
-    - **Liste suplimentare medii**: {avg_suppl:.2f}%
+    - **Liste suplimentare medii**: {suppl_label}
     - **Mobilizare electorală medie**: {df['Mobilizare_Electorala'].mean():,.0f} alegători/secție
     
     ---
@@ -1271,8 +1289,7 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     3. **Anomalii**: {high_count + med_count:,} secții ({(high_count + med_count)/len(df)*100:.1f}%) 
        prezintă pattern-uri statistice neobișnuite care merită investigare detaliată.
     
-    4. **Distribuție teritorială**: Analiza pe județe arată variații semnificative în 
-       comportamentul electoral și în scorurile de anomalie.
+    4. **Acoperire**: {coverage}. Scorul statistic nu dovedește o fraudă.
     
     ---
     
@@ -1281,13 +1298,13 @@ with st.expander("📋 Generează Raport Complet", expanded=False):
     - Verificare manuală a secțiilor cu suspiciune ridicată
     - Analiză detaliată a secțiilor cu creștere din 0 voturi
     - Investigare cazuri cu voturi nule peste {avg_null_votes + 2*df['Voturi_nule_pct'].std():.1f}%
-    - Verificare secții cu liste suplimentare peste {avg_suppl + 2*df['Liste_suplimentare_pct'].std():.1f}%
+    - {suppl_note}
     
     ---
     
     **Data raport**: {pd.Timestamp.now().strftime('%d.%m.%Y %H:%M')}  
     **Metodologie**: Isolation Forest + Z-score Analysis  
-    **Sursă date**: Autoritatea Electorală Permanentă
+    **Sursă date**: fișiere CSV încărcate de utilizator
     """)
     
     # Generare raport text pentru download
@@ -1317,7 +1334,7 @@ Diferență: {delta_gs:,.0f} voturi ({pct_gs:+.2f}%)
 Procent în T2: {(total_gs_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
 
 Secții cu creștere din 0 voturi: {sectii_crestere_0_gs:,}
-Raport mediu de creștere: {df['Ratio_GS'].median():.2f}x
+Raport median de creștere: {df['Ratio_GS'].median():.2f}x
 
 ═══════════════════════════════════════════════════════════════════════════
                          NICUȘOR-DANIEL DAN
@@ -1329,7 +1346,7 @@ Diferență: {delta_nd:,.0f} voturi ({pct_nd:+.2f}%)
 Procent în T2: {(total_nd_t2/(total_gs_t2+total_nd_t2)*100):.2f}%
 
 Secții cu creștere din 0 voturi: {sectii_crestere_0_nd:,}
-Raport mediu de creștere: {df['Ratio_ND'].median():.2f}x
+Raport median de creștere: {df['Ratio_ND'].median():.2f}x
 
 ═══════════════════════════════════════════════════════════════════════════
                          DETECTARE ANOMALII
@@ -1341,7 +1358,7 @@ Suspiciune moderată: {med_count:,} ({med_pct:.1f}%)
 Suspiciune ridicată: {high_count:,} ({high_pct:.1f}%)
 
 Parametri detectare:
-- Contamination (Isolation Forest): {contamination:.2%}
+- Contamination (Isolation Forest): {threshold_label}
 - Prag Z-score: ±{z_threshold}
 
 ═══════════════════════════════════════════════════════════════════════════
@@ -1349,7 +1366,7 @@ Parametri detectare:
 ═══════════════════════════════════════════════════════════════════════════
 
 Voturi nule medii: {avg_null_votes:.2f}%
-Liste suplimentare medii: {avg_suppl:.2f}%
+Liste suplimentare medii: {suppl_label}
 Mobilizare electorală medie: {df['Mobilizare_Electorala'].mean():,.0f} alegători/secție
 
 ═══════════════════════════════════════════════════════════════════════════
@@ -1394,8 +1411,7 @@ Mobilizare electorală medie: {df['Mobilizare_Electorala'].mean():,.0f} alegăto
    prezintă pattern-uri statistice neobișnuite care merită investigare 
    detaliată.
 
-4. Distribuție teritorială: Analiza pe județe arată variații semnificative 
-   în comportamentul electoral și în scorurile de anomalie.
+4. Acoperire: {coverage}. Scorul statistic nu dovedește o fraudă.
 
 ═══════════════════════════════════════════════════════════════════════════
                            RECOMANDĂRI
@@ -1404,12 +1420,12 @@ Mobilizare electorală medie: {df['Mobilizare_Electorala'].mean():,.0f} alegăto
 ✓ Verificare manuală a secțiilor cu suspiciune ridicată
 ✓ Analiză detaliată a secțiilor cu creștere din 0 voturi
 ✓ Investigare cazuri cu voturi nule peste {avg_null_votes + 2*df['Voturi_nule_pct'].std():.1f}%
-✓ Verificare secții cu liste suplimentare peste {avg_suppl + 2*df['Liste_suplimentare_pct'].std():.1f}%
+✓ {suppl_note}
 
 ═══════════════════════════════════════════════════════════════════════════
 
 Metodologie: Isolation Forest + Z-score Analysis
-Sursă date: Autoritatea Electorală Permanentă
+Sursă date: fișiere CSV încărcate de utilizator
 
 ═══════════════════════════════════════════════════════════════════════════
                       FIN RAPORT
