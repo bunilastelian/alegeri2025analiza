@@ -1,5 +1,7 @@
 import streamlit as st
 from electoral_audit import audit, SOURCE
+from transfer_model import T1_COLS
+from transfer_panel import render_scenario
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import IsolationForest
@@ -321,8 +323,10 @@ st.subheader("Control aritmetic înainte de asocierea secțiilor")
 st.caption("Toate rândurile încărcate, inclusiv eventualele duplicate. Verifică separat secțiile fără corespondent. "
            "R6 și R7 sunt echivalente matematic. O abatere nu stabilește cauza.")
 st.markdown(f"[Relațiile de control pentru scrutinul din 2025]({SOURCE})")
+schema_ok = True
 for turn, frame in enumerate((df1, df2), 1):
     report = audit_csv(frame, turn)
+    schema_ok = schema_ok and not report["absent"] and not report["unknown"]
     with st.expander(f"Turul {turn} · {report['count']} rânduri · {len(report['details'])} observații",
                      expanded=bool(report["details"] or report["absent"] or report["unknown"])):
         if report["missing"]:
@@ -396,6 +400,10 @@ df1_clean, df2_clean = [
     for source in (df1, df2)
 ]
 
+if schema_ok:
+    for col in T1_COLS[1:-1]:
+        df1_clean[col] = df1[col]
+
 numeric_cols = ['alegatori_inscrisi', 'prezenta', 'prezenta_lista_permanenta', 
                 'prezenta_lista_suplimentara', 'voturi_valabile', 'voturi_nule', 
                 'GS_voturi', 'ND_voturi']
@@ -445,6 +453,7 @@ if df.empty or df['prezenta_t1'].sum() == 0 or (df['GS_voturi_t2'] + df['ND_votu
     st.stop()
 coverage = f"{len(df)} perechi analizate din {len(df1)} rânduri T1 și {len(df2)} rânduri T2"
 st.info(coverage)
+render_scenario(df, merge_keys, schema_ok)
 
 # ============================================================================
 # CALCULE METRICI
