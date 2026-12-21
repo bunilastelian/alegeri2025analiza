@@ -3,6 +3,7 @@ from electoral_audit import audit, SOURCE
 from transfer_model import T1_COLS
 from transfer_panel import render_scenario
 from regional_panel import render_regional
+from concentration import audit_index, RAW
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import IsolationForest
@@ -324,12 +325,15 @@ st.subheader("Control aritmetic înainte de asocierea secțiilor")
 st.caption("Toate rândurile încărcate, inclusiv eventualele duplicate. Verifică separat secțiile fără corespondent. "
            "R6 și R7 sunt echivalente matematic. O abatere nu stabilește cauza.")
 st.markdown(f"[Relațiile de control pentru scrutinul din 2025]({SOURCE})")
+checks = []
 schema_ok = True
 for turn, frame in enumerate((df1, df2), 1):
     if "report_stage_code" in frame.columns:
         stages = ", ".join(sorted(frame["report_stage_code"].dropna().astype(str).unique()))
         st.caption(f"Turul {turn} · codul etapei din CSV — {stages}. Verifică versiunea înainte de publicare.")
     report = audit_csv(frame, turn)
+    identities = list(frame.reindex(columns=list(RAW)).itertuples(index=False, name=None))
+    checks.append(audit_index(identities, report))
     schema_ok = schema_ok and not report["absent"] and not report["unknown"]
     with st.expander(f"Turul {turn} · {report['count']} rânduri · {len(report['details'])} observații",
                      expanded=bool(report["details"] or report["absent"] or report["unknown"])):
@@ -457,7 +461,7 @@ if df.empty or df['prezenta_t1'].sum() == 0 or (df['GS_voturi_t2'] + df['ND_votu
     st.stop()
 coverage = f"{len(df)} perechi analizate din {len(df1)} rânduri T1 și {len(df2)} rânduri T2"
 st.info(coverage)
-render_regional(df, schema_ok)
+render_regional(df, schema_ok, checks)
 render_scenario(df, merge_keys, schema_ok)
 
 # ============================================================================
