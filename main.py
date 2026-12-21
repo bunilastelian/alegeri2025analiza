@@ -1,4 +1,5 @@
 import streamlit as st
+from electoral_audit import audit, SOURCE
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import IsolationForest
@@ -308,6 +309,48 @@ except Exception as e:
 
 df1.columns = df1.columns.str.strip()
 df2.columns = df2.columns.str.strip()
+
+@st.cache_data(show_spinner=False)
+def audit_csv(frame, turn):
+    columns = list(frame.columns)
+    rows = (dict(zip(columns, values)) for values in frame.itertuples(index=False, name=None))
+    return audit(rows, columns, turn)
+
+
+st.subheader("Control aritmetic înainte de asocierea secțiilor")
+st.caption("Toate rândurile încărcate, inclusiv eventualele duplicate. Verifică separat secțiile fără corespondent. "
+           "R6 și R7 sunt echivalente matematic. O abatere nu stabilește cauza.")
+st.markdown(f"[Relațiile de control pentru scrutinul din 2025]({SOURCE})")
+for turn, frame in enumerate((df1, df2), 1):
+    report = audit_csv(frame, turn)
+    with st.expander(f"Turul {turn} · {report['count']} rânduri · {len(report['details'])} observații",
+                     expanded=bool(report["details"] or report["absent"] or report["unknown"])):
+        if report["missing"]:
+            st.warning("Câmpuri indisponibile pentru unele reguli — " + ", ".join(report["missing"]))
+        if report["absent"] or report["unknown"]:
+            st.warning("E04 nu poate fi verificată. Candidați lipsă — " +
+                       (", ".join(report["absent"]) or "niciunul") +
+                       ". Coloane neidentificate sau duplicate — " +
+                       (", ".join(report["unknown"]) or "niciuna"))
+        st.dataframe(pd.DataFrame(report["summary"]), hide_index=True)
+        if report["details"]:
+            findings = pd.DataFrame(report["details"])
+            st.caption("Diferența este partea stângă minus partea dreaptă. J indică buletine lipsă față de prezență.")
+            st.dataframe(findings, hide_index=True)
+            st.download_button(f"Descarcă observațiile T{turn}", findings.to_csv(index=False).encode("utf-8-sig"),
+                               f"observatii_T{turn}.csv", mime="text/csv")
+        if report["complete"]:
+            results = pd.DataFrame(report["totals"].items(), columns=["Candidat", "Voturi"])
+            total = results["Voturi"].sum()
+            if total:
+                results["% din voturile identificate"] = (100 * results["Voturi"] / total).round(3)
+            st.caption(f"Totaluri brute pentru candidații identificați din {report['complete']} rânduri "
+                       "cu toate valorile identificate disponibile. Pot include rânduri cu abateri.")
+            results = results.sort_values("Voturi", ascending=False)
+            st.dataframe(results, hide_index=True)
+            st.download_button(f"Descarcă rezultatele T{turn}", results.to_csv(index=False).encode("utf-8-sig"),
+                               f"candidati_T{turn}.csv", mime="text/csv")
+    frame.rename(columns={col: name + "-voturi" for name, col in report["headers"].items()}, inplace=True)
 
 rename_map = {
     'precinct_county_name': 'Județ',
