@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import mean
 
+from concentration import compare, audit_index
 from electoral_audit import NAMES, audit
 from regional_model import KEYS, evaluate
 from transfer_model import T1_COLS, T2_COLS
@@ -35,7 +36,7 @@ def read_round(path, turn):
         for src, dst in zip("bcd", ("prezenta", "voturi_valabile", "voturi_nule")):
             item[f"{dst}_t{turn}"] = row[src]
         index[identity] = item
-    return index
+    return index, audit_index(list(index), report)
 
 
 def main():
@@ -44,7 +45,7 @@ def main():
     parser.add_argument("tur2", type=Path)
     parser.add_argument("output", type=Path, help="Director nou pentru rezultate")
     args = parser.parse_args()
-    first, second = read_round(args.tur1, 1), read_round(args.tur2, 2)
+    (first, t1), (second, t2) = read_round(args.tur1, 1), read_round(args.tur2, 2)
     common = first.keys() & second.keys()
     rows = ({**dict(zip(KEYS, key)), **first[key], **second[key]} for key in sorted(common))
     predictions, excluded, coefficients = evaluate(rows)
@@ -55,9 +56,11 @@ def main():
         for field in ("Eroare absolută (pp)", "Eroare reper regional (pp)"):
             print(field, round(mean(r[field] for r in predictions), 4))
         print("În afara intervalului", sum(r["În afara intervalului"] for r in predictions))
+    extra = compare(predictions, (t1, t2))
+    print("Teste de suprapunere", extra["teste_suprapunere"])
     args.output.mkdir(parents=True, exist_ok=False)
     for name, records in (("estimari", predictions), ("excluderi", excluded),
-                          ("coeficienti", coefficients), ("nepotriviri", unmatched)):
+                          ("coeficienti", coefficients), ("nepotriviri", unmatched), *extra.items()):
         if records:
             with (args.output / (name + ".csv")).open("w", encoding="utf-8-sig", newline="") as out:
                 writer = csv.DictWriter(out, fieldnames=list(records[0]))
